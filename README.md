@@ -70,6 +70,29 @@ URLSY_TEST_MOBILE=1 bash tests/integration/run.sh --browser
 
 The test uses the web app's token signer and fictional accounts. It checks mobile and MCP access to the same links, token separation, plan limits, analytics, pagination, guest shortening and continued mobile access after disconnect. Only the test process points the mobile client at the temporary server. Run `node --test tests/google.test.cjs` in `urlsy-app` for the offline sign-in configuration tests.
 
+#### Development branch
+
+Push tested changes to `development` for the protected Vercel Preview. Configure
+these settings for that Git branch only. The prebuild check stops a deployment
+when the branch origin, database target, read-only settings or secrets are wrong.
+
+- Set `APP_BASE_URL`, `AUTH_URL` and `NEXT_PUBLIC_APP_URL` to the HTTPS origin
+  for `VERCEL_BRANCH_URL`. Register its `/api/auth/callback/google` URL on the
+  test Google web client before browser sign-in.
+- Set `URLSY_DEVELOPMENT_DB_HOST` to the direct Neon development hostname.
+  Use the pooled host for `DATABASE_URL` and the direct host for `DIRECT_URL`,
+  both with `sslmode=require`, database `urlsy_preview` and the restricted
+  `urlsy_development_app` login. Migrations run separately with an owner login.
+- Use independent, random values of at least 32 characters for `AUTH_SECRET`,
+  `MOBILE_JWT_SECRET`, `IP_HASH_SALT` and `URLSY_CHATGPT_CLIENT_SECRET`.
+  Set the matching test `URLSY_CHATGPT_CLIENT_ID`.
+- Enable `URLSY_CHATGPT_ENABLED=true`. Keep `URLSY_CHATGPT_CREATE_ENABLED=false`
+  and `URLSY_GOOGLE_ACCOUNT_SYNC=false`. Leave standalone MCP settings unset.
+
+Run `npm test` before pushing. The build check runs automatically on Vercel.
+Keep deployment protection enabled. A public plugin needs a separately
+verified public endpoint and its own OAuth client.
+
 #### Preview and release
 
 1. Use an isolated preview database with synthetic records. Confirm both `DATABASE_URL` and `DIRECT_URL` point to it before running `npx prisma migrate status` and `npx prisma migrate deploy`. The build regenerates Prisma Client without applying migrations.

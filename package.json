@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "mcp:standalone": "tsx scripts/mcp-standalone.ts",
-    "prebuild": "prisma generate",
+    "prebuild": "node scripts/check-development.mjs && prisma generate",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
