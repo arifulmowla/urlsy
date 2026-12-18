@@ -2,18 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { getUserIdFromRequest } from "@/lib/auth-user";
-import { normalizeUrl } from "@/lib/url";
+import { linkWrites, validateLink } from "@/lib/link-creation";
 import { generateShortCode } from "@/lib/short-code";
 import type { DashboardLinksResponse } from "@/lib/dashboard-types";
 import {
   activeLinksLimitForPlan,
-  canCreateMoreActiveLinks,
-  canUseAlias,
-  canUseExpiry,
   monthStartUtc,
   trackedClicksLimitForPlan,
 } from "@/lib/plans";
-import { isReservedCode, SHORT_CODE_PATTERN } from "@/lib/reserved-codes";
 
 export const runtime = "nodejs";
 
@@ -32,7 +28,7 @@ function isUniqueConstraintError(error: unknown) {
 }
 
 export async function GET(request: NextRequest) {
-  const userId = await getUserIdFromRequest(request);
+  const userId = await getUserIdFromRequest(request, "links:read");
   if (!userId) return unauthorized();
 
   const limitParam = Number(request.nextUrl.searchParams.get("limit") ?? 20);
@@ -144,104 +140,32 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 
+  if (body && typeof body === "object" && "chatGptDraftId" in body) {
+    const { confirmDraft } = await import("@/lib/chatgpt/drafts");
+    return confirmDraft(request, userId, body);
+  }
+
   const parsed = createLinkSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: { planTier: true },
-  });
-  const plan = user?.planTier ?? "FREE";
-
-  const normalized = normalizeUrl(parsed.data.url);
-  if (!normalized.ok) {
-    return NextResponse.json({ error: "invalid_url" }, { status: 400 });
-  }
-
-  const now = new Date();
-  const activeLinks = await db.link.count({
-    where: {
-      ownerUserId: userId,
-      isActive: true,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-    },
-  });
-
-  if (!canCreateMoreActiveLinks(plan, activeLinks)) {
-    return NextResponse.json({ error: "free_limit_reached" }, { status: 403 });
-  }
-
-  const rawAlias = parsed.data.alias?.trim();
-  if (rawAlias && !canUseAlias(plan)) {
-    return NextResponse.json({ error: "pro_required" }, { status: 402 });
-  }
-
-  const rawExpiresAt = parsed.data.expiresAt?.trim();
-  if (rawExpiresAt && !canUseExpiry(plan)) {
-    return NextResponse.json({ error: "pro_required" }, { status: 402 });
-  }
-
-  if (rawAlias && (!SHORT_CODE_PATTERN.test(rawAlias) || isReservedCode(rawAlias))) {
-    return NextResponse.json({ error: "invalid_alias" }, { status: 400 });
-  }
-
-  let expiresAt: Date | null = null;
-  if (rawExpiresAt) {
-    expiresAt = new Date(rawExpiresAt);
-    if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
-      return NextResponse.json({ error: "invalid_expires_at" }, { status: 400 });
-    }
-  }
-
-  const usageMonthStart = monthStartUtc();
+  const validated = await validateLink(db, userId, parsed.data);
+  if (validated instanceof Response) return validated;
+  const rawAlias = validated.alias;
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const codeCandidate = rawAlias ?? generateShortCode(7);
     try {
       const [link] = await db.$transaction([
-        db.link.create({
-          data: {
-            code: codeCandidate,
-            targetUrl: normalized.url,
-            source: "dashboard_create",
-            ownerUserId: userId,
-            guestToken: null,
-            expiresAt,
-          },
-          select: {
-            id: true,
-            code: true,
-            expiresAt: true,
-          },
-        }),
-        db.usageMonthly.upsert({
-          where: {
-            userId_monthStart: {
-              userId,
-              monthStart: usageMonthStart,
-            },
-          },
-          create: {
-            userId,
-            monthStart: usageMonthStart,
-            trackedClicks: 0,
-            createdLinks: 1,
-          },
-          update: {
-            createdLinks: {
-              increment: 1,
-            },
-          },
-        }),
+        ...linkWrites(db, userId, validated, codeCandidate, "dashboard_create"),
       ]);
 
       const baseUrl = (process.env.APP_BASE_URL ?? request.nextUrl.origin).replace(/\/+$/, "");
       return NextResponse.json({
         id: link.id,
         code: link.code,
-        targetUrl: normalized.url,
+        targetUrl: validated.targetUrl,
         shortUrl: `${baseUrl}/${link.code}`,
         expiresAt: link.expiresAt?.toISOString() ?? null,
       });

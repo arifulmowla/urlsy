@@ -50,7 +50,35 @@ npm run prisma:studio
 
 ## API Verification
 
-Create a short link:
+### ChatGPT MCP
+
+The existing Next.js dev server serves `POST http://localhost:3000/api/mcp`. The app uses `APP_BASE_URL` to determine the OAuth resource and calls the existing links and analytics handlers directly. No additional service is required.
+
+```bash
+curl -i -X POST http://localhost:3000/api/mcp
+```
+
+By default this returns HTTP 404 with `{"error":"disabled"}`. When enabled, anonymous requests receive HTTP 401 with an OAuth discovery challenge. Keep `URLSY_MCP_RESOURCE` and `URLSY_MCP_EXCHANGE_SECRET` blank for this route. Development allows loopback HTTP. Production requires HTTPS.
+
+Run `npm test` and `bash tests/integration/run.sh` to verify the route using isolated data. The optional `bash tests/integration/run.sh --browser` test uses Chrome, Playwright and a temporary HTTPS origin to check all five tools without contacting ChatGPT. Use Node 22.23+, PostgreSQL command-line tools and OpenSSL 3. If Playwright is installed elsewhere, set `PLAYWRIGHT_MODULE` to its absolute package directory.
+
+With the sibling `urlsy-app` checkout present, include its actual API client in the browser test by running
+
+```bash
+URLSY_TEST_MOBILE=1 bash tests/integration/run.sh --browser
+```
+
+The test uses the web app's token signer and fictional accounts. It checks mobile and MCP access to the same links, token separation, plan limits, analytics, pagination, guest shortening and continued mobile access after disconnect. Only the test process points the mobile client at the temporary server. Run `node --test tests/google.test.cjs` in `urlsy-app` for the offline sign-in configuration tests.
+
+#### Preview and release
+
+1. Use an isolated preview database with synthetic records. Confirm both `DATABASE_URL` and `DIRECT_URL` point to it before running `npx prisma migrate status` and `npx prisma migrate deploy`. The build regenerates Prisma Client without applying migrations.
+2. Set `APP_BASE_URL` and `AUTH_URL` to the stable HTTPS preview origin. Use preview-only Google OAuth credentials and register the web sign-in callback at `/api/auth/callback/google`. Use separate preview values for `AUTH_SECRET` and `MOBILE_JWT_SECRET`.
+3. Configure the registered `URLSY_CHATGPT_CLIENT_ID` and a separate random `URLSY_CHATGPT_CLIENT_SECRET`. Both this secret and `AUTH_SECRET` must be at least 32 characters long. Enable `URLSY_CHATGPT_ENABLED` only in preview for consent, read access and revocation tests. Check `/.well-known/oauth-protected-resource/api/mcp` and the registered callback `https://chatgpt.com/connector_platform_oauth_redirect`. Enable `URLSY_CHATGPT_CREATE_ENABLED` separately to test owner approval.
+4. Before production, verify the live sign-in flows and the existing mobile client in preview. Confirm the production backup and review pending migrations. Keep `URLSY_CHATGPT_ENABLED`, `URLSY_CHATGPT_CREATE_ENABLED` and `URLSY_GOOGLE_ACCOUNT_SYNC` false for initial rollout. Keep existing production authentication keys unchanged.
+5. Verify mobile sign-in, link management and analytics. If regressions appear, restore the previous deployment and retain the additive tables. Disabling ChatGPT blocks access but preserves existing grants.
+
+### Create a short link
 
 ```bash
 curl -X POST http://localhost:3000/api/shorten \

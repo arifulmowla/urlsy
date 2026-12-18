@@ -8,7 +8,7 @@ import { canTrackMoreClicks, monthStartUtc } from "@/lib/plans";
 export const runtime = "nodejs";
 
 type RouteContext = {
-  params: Promise<{ code: string }> | { code: string };
+  params: Promise<{ code: string }>;
 };
 
 function renderNotFoundHtml() {

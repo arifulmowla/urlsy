@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { OAuth2Client } from "google-auth-library";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { resolveMobileGoogleUser } from "@/lib/mobile-google";
 import { db } from "@/lib/db";
 import { accessTokenTtlSeconds, signAccessToken } from "@/lib/auth-token";
 
@@ -59,6 +60,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400, headers: CORS_HEADERS });
   }
 
+  let googleSubject: string | undefined;
   let email: string | undefined;
   let name: string | undefined;
   let image: string | undefined;
@@ -83,6 +85,12 @@ export async function POST(request: NextRequest) {
         audience: audiences,
       });
       const payload = ticket.getPayload();
+      if (process.env.URLSY_GOOGLE_ACCOUNT_SYNC === "true") {
+        if (!payload?.sub || payload.email_verified !== true) {
+          return NextResponse.json({ error: "invalid_token" }, { status: 401, headers: CORS_HEADERS });
+        }
+        googleSubject = payload.sub;
+      }
       email = payload?.email;
       name = payload?.name ?? undefined;
       image = payload?.picture ?? undefined;
@@ -126,18 +134,23 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "invalid_token" }, { status: 401, headers: CORS_HEADERS });
   }
 
-  const user = await db.user.upsert({
-    where: { email },
-    update: {
-      name: name ?? undefined,
-      image: image ?? undefined,
-    },
-    create: {
-      email,
-      name: name ?? null,
-      image: image ?? null,
-    },
-  });
+  const user = googleSubject
+    ? await resolveMobileGoogleUser({ sub: googleSubject, email, name, image })
+    : await db.user.upsert({
+        where: { email },
+        update: {
+          name: name ?? undefined,
+          image: image ?? undefined,
+        },
+        create: {
+          email,
+          name: name ?? null,
+          image: image ?? null,
+        },
+      });
+  if (!user) {
+    return NextResponse.json({ error: "account_link_required" }, { status: 409, headers: CORS_HEADERS });
+  }
 
   const accessToken = await signAccessToken({ userId: user.id, email: user.email });
   return NextResponse.json(

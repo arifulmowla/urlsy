@@ -76,6 +76,7 @@ model User {
   links         Link[]
   subscription  Subscription?
   usageMonthly  UsageMonthly[]
+  chatGptGrants ChatGptGrant[]
 }
 
 model Account {
@@ -155,4 +156,38 @@ model StripeEvent {
   processedAt DateTime?
   status      String
   errorMessage String?
+}
+
+model ChatGptGrant {
+  drafts      ChatGptDraft[]
+  id          String    @id
+  userId      String
+  clientId    String
+  resource    String
+  scope       String
+  challenge   String?
+  codeHash    String?   @unique
+  accessHash  String?   @unique
+  refreshHash String?   @unique
+  accessUntil DateTime?
+  expiresAt   DateTime
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model ChatGptDraft {
+  id         String       @id @default(uuid())
+  grantId    String
+  fingerprint String
+  targetUrl  String
+  alias      String?
+  expiresAt  DateTime?
+  validUntil DateTime
+  linkId     String?
+  grant      ChatGptGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@unique([grantId, fingerprint])
+  @@index([validUntil])
 }

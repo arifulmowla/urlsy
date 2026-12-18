@@ -8,7 +8,7 @@ import { canUseExpiry } from "@/lib/plans";
 export const runtime = "nodejs";
 
 type RouteContext = {
-  params: Promise<{ id: string }> | { id: string };
+  params: Promise<{ id: string }>;
 };
 
 const updateSchema = z.object({

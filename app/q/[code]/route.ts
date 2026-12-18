@@ -6,7 +6,7 @@ import { isReservedCode, SHORT_CODE_PATTERN } from "@/lib/reserved-codes";
 export const runtime = "nodejs";
 
 type RouteContext = {
-  params: Promise<{ code: string }> | { code: string };
+  params: Promise<{ code: string }>;
 };
 
 export async function GET(request: NextRequest, context: RouteContext) {

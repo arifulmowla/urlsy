@@ -14,11 +14,11 @@ function parseWindow(value: string | null): WindowKey {
 }
 
 type RouteContext = {
-  params: Promise<{ id: string }> | { id: string };
+  params: Promise<{ id: string }>;
 };
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const userId = await getUserIdFromRequest(request);
+  const userId = await getUserIdFromRequest(request, "analytics:read");
   if (!userId) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
