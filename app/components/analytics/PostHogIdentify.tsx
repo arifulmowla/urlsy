@@ -1,6 +1,7 @@
 "use client";
 
 import posthog from "posthog-js";
+import { analyticsAllowed } from "@/lib/browser-analytics";
 import { useEffect, useRef } from "react";
 
 type PostHogIdentifyProps = {
@@ -13,7 +14,7 @@ export function PostHogIdentify({ userId, email, name }: PostHogIdentifyProps) {
   const identifiedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!process.env.NEXT_PUBLIC_POSTHOG_KEY) return;
+    if (!posthog.__loaded || !analyticsAllowed()) return;
     if (!userId || identifiedRef.current === userId) return;
 
     posthog.identify(userId, {

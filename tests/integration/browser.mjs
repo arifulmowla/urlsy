@@ -68,6 +68,7 @@ async function ready(url) {
 try {
   const web = await proxy();
   const issuer = web.origin, resource = issuer + "/api/mcp";
+  const create = process.env.URLSY_CHATGPT_CREATE_ENABLED === "true";
   const mixed = process.env.URLSY_CHATGPT_GUEST_ENABLED === "true";
   launch(dir + "/web", ["node_modules/next/dist/bin/next", "start", "-H", local, "-p", String(web.port)],
     { ...process.env, APP_BASE_URL: issuer, AUTH_URL: issuer });
@@ -95,8 +96,10 @@ try {
   const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
   let callback;
   const guestTracking = [];
+  const analytics = [];
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
+    if (url.pathname.startsWith("/ingest") || url.hostname.endsWith(".posthog.com")) analytics.push(url.pathname);
     if (route.request().frame().url().startsWith(issuer + "/connect/chatgpt/guest") &&
         (url.pathname.startsWith("/ingest") || url.hostname.endsWith(".posthog.com"))) guestTracking.push(url.pathname);
     if (url.origin === issuer && !url.pathname.startsWith("/ingest")) return route.continue();
@@ -108,6 +111,29 @@ try {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
+  for (const [path, topics] of [
+    ["privacy", ["ChatGPT", "click", "retention", "deletion"]],
+    ["terms", ["guest", "billing", "abuse", "ChatGPT"]],
+    ["cookies", ["lm_guest_token", "PostHog", "30 days", "10 minutes"]],
+  ]) {
+    const response = await page.goto(issuer + "/" + path);
+    assert.equal(response.status(), 200);
+    const copy = await page.locator("main").innerText();
+    assert.doesNotMatch(copy, /placeholder|final legal copy/i);
+    for (const topic of topics) assert.ok(copy.toLowerCase().includes(topic.toLowerCase()), topic);
+    assert.ok(copy.includes("support@urlsy.cc"));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  assert.deepEqual(analytics, []);
+  if (mixed) {
+    await page.getByRole("button", { name: "Allow analytics" }).click();
+    await page.getByText("Optional analytics are on.").waitFor();
+    await page.getByRole("button", { name: "Decline analytics" }).click();
+    await page.getByText("Optional analytics are off.").waitFor();
+    await page.reload();
+    await page.getByText("Optional analytics are off.").waitFor();
+  }
+  console.log("Public policies, mobile layout and optional analytics controls passed");
   const verifier = randomBytes(48).toString("base64url");
   const state = randomBytes(16).toString("hex");
   const params = new URLSearchParams({ client_id: process.env.URLSY_CHATGPT_CLIENT_ID, resource,
@@ -127,7 +153,7 @@ try {
   console.log("Anonymous challenge and declined consent passed");
   callback = undefined;
   await page.goto(oauth.authorization_endpoint + "?" + params);
-  await button("Allow access").click();
+  await button(create ? "Allow access" : "Allow read access").click();
   await page.getByText("Local callback captured").waitFor();
   assert.equal(callback.searchParams.get("state"), state);
   assert.equal(callback.searchParams.get("iss"), issuer);
@@ -143,7 +169,8 @@ try {
   client = new Client({ name: "urlsy-local-test", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(resource), { requestInit: { headers } }));
   const names = (await client.listTools()).tools.map(t => t.name).sort();
-  const accountTools = ["create_link", "get_link_analytics", "get_link_status", "get_usage", "list_links"];
+  const accountTools = create ? ["create_link", "get_link_analytics", "get_link_status", "get_usage", "list_links"]
+    : ["get_link_analytics", "get_usage", "list_links"];
   assert.deepEqual(names, mixed ? [...accountTools, "prepare_guest_link", "view_guest_clicks"] : accountTools);
   async function call(name, args = {}) {
     const result = await client.callTool({ name, arguments: args });
@@ -151,46 +178,56 @@ try {
     return result.structuredContent;
   }
   assert.equal((await call("get_usage")).usage.activeLinks, 0);
-  const target = "https://example.org/campaign?test=local";
-  const draft = await call("create_link", { url: target, alias: "StageDemo" });
-  assert.equal(draft.status, "pending");
-  assert.equal(new URL(draft.reviewUrl).origin, issuer);
-  const guest = await fetch(draft.reviewUrl, { redirect: "error" });
-  const guestHtml = await guest.text();
-  assert.match(guestHtml, /Sign in with Google/);
-  assert.ok(!guestHtml.includes(target) && !guestHtml.includes("StageDemo"));
-  await page.goto(draft.reviewUrl);
-  await page.getByText(target, { exact: true }).waitFor();
-  assert.equal(await db.link.count(), 0);
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await button("Create public link").click();
-  await page.getByRole("status").filter({ hasText: "Short link created" }).waitFor();
-  const saved = await call("get_link_status", { requestId: draft.requestId });
-  assert.equal(saved.shortUrl, issuer + "/StageDemo");
-  assert.equal((await call("list_links")).links.length, 1);
-  const visit = await fetch(saved.shortUrl, { redirect: "manual" });
-  assert.equal(visit.status, 307);
-  assert.equal(visit.headers.get("location"), target);
-  assert.equal((await call("get_link_analytics", { id: saved.id })).uniqueVisitors, 1);
-  console.log("All five tools, mobile-width review, redirect and analytics passed");
   let checkAfterDisconnect;
-  if (process.env.URLSY_TEST_MOBILE === "1") {
-    const { checkMobile } = await import("./mobile.mjs");
-    checkAfterDisconnect = await checkMobile({ issuer, user, saved, db, call, accessToken: access_token });
+  if (!create) {
+    assert.deepEqual(discovery.scopes_supported, ["links:read", "analytics:read"]);
+    assert.equal((await call("list_links")).links.length, 0);
+    const link = await db.link.create({ data: { code: "Existing", ownerUserId: user.id, targetUrl: "https://example.org/" } });
+    assert.equal((await call("get_link_analytics", { id: link.id })).uniqueVisitors, 0);
+    assert.equal((await client.callTool({ name: "create_link", arguments: { url: "https://example.org/" } })).isError, true);
+    assert.equal(await db.chatGptDraft.count(), 0);
+    console.log("Read-only account permissions and blocked account creation passed");
+  } else {
+    const target = "https://example.org/campaign?test=local";
+    const draft = await call("create_link", { url: target, alias: "StageDemo" });
+    assert.equal(draft.status, "pending");
+    assert.equal(new URL(draft.reviewUrl).origin, issuer);
+    const guest = await fetch(draft.reviewUrl, { redirect: "error" });
+    const guestHtml = await guest.text();
+    assert.match(guestHtml, /Sign in with Google/);
+    assert.ok(!guestHtml.includes(target) && !guestHtml.includes("StageDemo"));
+    await page.goto(draft.reviewUrl);
+    await page.getByText(target, { exact: true }).waitFor();
+    assert.equal(await db.link.count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await button("Create public link").click();
+    await page.getByRole("status").filter({ hasText: "Short link created" }).waitFor();
+    const saved = await call("get_link_status", { requestId: draft.requestId });
+    assert.equal(saved.shortUrl, issuer + "/StageDemo");
+    assert.equal((await call("list_links")).links.length, 1);
+    const visit = await fetch(saved.shortUrl, { redirect: "manual" });
+    assert.equal(visit.status, 307);
+    assert.equal(visit.headers.get("location"), target);
+    assert.equal((await call("get_link_analytics", { id: saved.id })).uniqueVisitors, 1);
+    console.log("All five tools, mobile-width review, redirect and analytics passed");
+    if (process.env.URLSY_TEST_MOBILE === "1") {
+      const { checkMobile } = await import("./mobile.mjs");
+      checkAfterDisconnect = await checkMobile({ issuer, user, saved, db, call, accessToken: access_token });
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const cancel = await call("create_link", { url: target + "2" });
+    assert.equal(new URL(cancel.reviewUrl).origin, issuer);
+    await page.goto(cancel.reviewUrl);
+    await button("Cancel request").click();
+    await page.getByText("Request cancelled.").waitFor();
+    assert.equal(await db.link.count(), 1);
   }
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const cancel = await call("create_link", { url: target + "2" });
-  assert.equal(new URL(cancel.reviewUrl).origin, issuer);
-  await page.goto(cancel.reviewUrl);
-  await button("Cancel request").click();
-  await page.getByText("Request cancelled.").waitFor();
-  assert.equal(await db.link.count(), 1);
   await page.goto(issuer + "/connect/chatgpt");
   await button("Disconnect ChatGPT").click();
   await page.getByText(/No active connection/).waitFor();
   const revoked = await fetch(resource, { method: "POST", headers });
   assert.equal(revoked.status, 401);
-  console.log("Desktop cancellation and revocation passed");
+  console.log("Account revocation passed");
   await checkAfterDisconnect?.();
   if (mixed) {
     await client.close();

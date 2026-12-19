@@ -1,13 +1,22 @@
 import posthog from "posthog-js";
-import { guestPath } from "@/lib/chatgpt/guest";
+import { analyticsAllowed } from "@/lib/browser-analytics";
 
-// A guest review can contain a destination in the URL fragment.
-if (location.pathname !== guestPath) posthog.init(process.env.NEXT_PUBLIC_POSTHOG_KEY!, {
+const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+if (key && analyticsAllowed() && !location.pathname.startsWith("/connect/chatgpt")) posthog.init(key, {
   api_host: "/ingest",
   ui_host: "https://eu.posthog.com",
   defaults: "2026-01-30",
   capture_pageview: false,
-  capture_pageleave: true,
-  capture_exceptions: true,
+  persistence: "memory",
+  autocapture: false,
+  disable_session_recording: true,
+  capture_pageleave: false,
+  before_send: event => analyticsAllowed() && !location.pathname.startsWith("/connect/chatgpt") ? event : null,
   debug: process.env.NODE_ENV === "development",
+});
+
+window.addEventListener("storage", event => {
+  if (event.key === "urlsy.analytics" || event.key === null) {
+    if (!analyticsAllowed() && posthog.__loaded) posthog.opt_out_capturing();
+  }
 });
