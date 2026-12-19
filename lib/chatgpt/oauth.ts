@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 export const callback = "https://chatgpt.com/connector_platform_oauth_redirect";
 export const permissions = ["links:read", "analytics:read"] as const;
 export const creationEnabled = () => process.env.URLSY_CHATGPT_CREATE_ENABLED === "true";
+export const guestEnabled = () => process.env.URLSY_CHATGPT_GUEST_ENABLED === "true";
 export const supportedPermissions = () => creationEnabled() ? [...permissions, "links:create"] : permissions;
 export type Permission = typeof permissions[number] | "links:create";
 export const cookieName = "__Host-urlsy-connect";

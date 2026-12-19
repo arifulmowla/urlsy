@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 import { GET as listLinks } from "@/app/api/links/route";
 import { GET as analytics } from "@/app/api/analytics/link/[id]/route";
 import { GET as status, POST as prepare } from "@/app/api/chatgpt/links/route";
-import { config, delegate, supportedPermissions } from "@/lib/chatgpt/oauth";
+import { config, delegate, guestEnabled, supportedPermissions } from "@/lib/chatgpt/oauth";
 import { json } from "@/lib/chatgpt/http";
 
 export const runtime = "nodejs";
@@ -39,12 +39,13 @@ export async function POST(request: Request) {
     "Cache-Control": "no-store",
   } });
   const token = request.headers.get("authorization")?.match(/^Bearer ([\w-]{43})$/i)?.[1];
-  if (!token) return challenge();
+  const mixed = guestEnabled();
+  if (!token && (!mixed || request.headers.has("authorization"))) return challenge();
   try {
-    const grant = await delegate(token, c);
+    const grant = token ? await delegate(token, c) : null;
     if (grant === "rate_limited") return json({ error: grant }, 429);
-    if (!grant || grant.resource !== c.resource) return challenge();
-    const allowed = scopes.filter(s => grant.scope.split(" ").includes(s));
+    if (token && grant?.resource !== c.resource) return challenge();
+    const allowed = grant ? scopes.filter(s => grant.scope.split(" ").includes(s)) : scopes;
     if (!allowed.length) return challenge();
 
     // Bound chunked requests as well as requests with a Content-Length.
@@ -67,7 +68,8 @@ export async function POST(request: Request) {
       if (value) headers.set(key, value);
     }
     const rpc = new Request(c.resource, { method: "POST", headers, body: Buffer.concat(chunks) });
-    return await handleAuthorized(rpc, c.issuer, { ...grant, scope: allowed.join(" ") }, routes(c.issuer));
+    return await handleAuthorized(rpc, c.issuer, grant && { ...grant, scope: allowed.join(" ") },
+      routes(c.issuer), mixed ? scopes : undefined);
   } catch {
     return json({ error: "urlsy_unavailable" }, 503);
   }

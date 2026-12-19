@@ -1,6 +1,8 @@
 import posthog from "posthog-js";
+import { guestPath } from "@/lib/chatgpt/guest";
 
-posthog.init(process.env.NEXT_PUBLIC_POSTHOG_KEY!, {
+// A guest review can contain a destination in the URL fragment.
+if (location.pathname !== guestPath) posthog.init(process.env.NEXT_PUBLIC_POSTHOG_KEY!, {
   api_host: "/ingest",
   ui_host: "https://eu.posthog.com",
   defaults: "2026-01-30",

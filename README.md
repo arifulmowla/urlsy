@@ -58,7 +58,16 @@ The existing Next.js dev server serves `POST http://localhost:3000/api/mcp`. The
 curl -i -X POST http://localhost:3000/api/mcp
 ```
 
-By default this returns HTTP 404 with `{"error":"disabled"}`. When enabled, anonymous requests receive HTTP 401 with an OAuth discovery challenge. Keep `URLSY_MCP_RESOURCE` and `URLSY_MCP_EXCHANGE_SECRET` blank for this route. Development allows loopback HTTP. Production requires HTTPS.
+By default this returns HTTP 404 with `{"error":"disabled"}`. When enabled in account-only mode, anonymous requests receive HTTP 401 with an OAuth discovery challenge. Keep `URLSY_MCP_RESOURCE` and `URLSY_MCP_EXCHANGE_SECRET` blank for this route. Development allows loopback HTTP. Production requires HTTPS.
+
+#### Guest shortening and click totals
+
+Set `URLSY_CHATGPT_GUEST_ENABLED=true` alongside the existing OAuth configuration to test mixed authentication on the Next.js endpoint. Leave it unset for account-only mode. The standalone server is unchanged. With mixed authentication, requests without credentials can discover tools. Account tools still require authorization and return an OAuth challenge. Invalid credentials always receive HTTP 401.
+
+- Ask “Prepare a guest link for https://example.org.” The `prepare_guest_link` tool returns a pending review URL. Its fragment includes the destination, so use only public URLs. Check the destination in a signed-out browser and choose **Create public link**. Only this action calls the existing `POST /api/shorten`. The resulting public URL appears in the browser.
+- Ask “Where can I see my guest click totals?” The `view_guest_clicks` tool returns the URLsy page. Use the same browser to see the last ten active, unclaimed ChatGPT guest links. The existing HTTP-only guest cookie lasts 30 days after guest creation. The tool receives neither the cookie nor click data.
+- The new `chatgpt_guest` source has a separate quota of three requests per hashed IP per UTC day. Shared IPs share the quota. It rejects mobile tokens and signed-in sessions. Existing `mobile_guest` and `homepage_hero` limits and account ownership behavior are unchanged.
+- Account creation of links remains independently controlled by `URLSY_CHATGPT_CREATE_ENABLED`, the `links:create` grant and explicit approval in URLsy. Guest mode never supplies that permission.
 
 Run `npm test` and `bash tests/integration/run.sh` to verify the route using isolated data. The optional `bash tests/integration/run.sh --browser` test uses Chrome, Playwright and a temporary HTTPS origin to check all five tools without contacting ChatGPT. Use Node 22.23+, PostgreSQL command-line tools and OpenSSL 3. If Playwright is installed elsewhere, set `PLAYWRIGHT_MODULE` to its absolute package directory.
 
@@ -66,6 +75,7 @@ With the sibling `urlsy-app` checkout present, include its actual API client in 
 
 ```bash
 URLSY_TEST_MOBILE=1 bash tests/integration/run.sh --browser
+URLSY_TEST_GUEST=true URLSY_TEST_MOBILE=1 bash tests/integration/run.sh --browser
 ```
 
 The test uses the web app's token signer and fictional accounts. It checks mobile and MCP access to the same links, token separation, plan limits, analytics, pagination, guest shortening and continued mobile access after disconnect. Only the test process points the mobile client at the temporary server. Run `node --test tests/google.test.cjs` in `urlsy-app` for the offline sign-in configuration tests.

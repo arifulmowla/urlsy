@@ -9,8 +9,13 @@ export AUTH_SECRET="$(openssl rand -hex 32)"
 export URLSY_CHATGPT_CLIENT_SECRET="$(openssl rand -hex 32)"
 unset URLSY_MCP_RESOURCE URLSY_MCP_EXCHANGE_SECRET
 export URLSY_CHATGPT_CREATE_ENABLED=true
+export URLSY_CHATGPT_GUEST_ENABLED="${URLSY_TEST_GUEST:-false}"
 export GOOGLE_CLIENT_ID=local-test GOOGLE_CLIENT_SECRET=local-test
 unset NEXT_PUBLIC_POSTHOG_KEY NEXT_PUBLIC_POSTHOG_HOST POSTHOG_API_KEY
+if [[ "$URLSY_CHATGPT_GUEST_ENABLED" == "true" ]]; then
+  # The browser intercepts these requests. A guest review must never send one.
+  export NEXT_PUBLIC_POSTHOG_KEY=local-test-key
+fi
 mkdir "$work/web"
 cp -R app lib prisma types tsconfig.json package.json package-lock.json next.config.ts postcss.config.mjs auth.ts instrumentation-client.ts proxy.ts "$work/web/"
 ln -s "$PWD/node_modules" "$work/web/node_modules"

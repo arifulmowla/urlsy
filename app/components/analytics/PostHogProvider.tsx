@@ -1,6 +1,7 @@
 "use client";
 
 import posthog from "posthog-js";
+import { guestPath } from "@/lib/chatgpt/guest";
 import { usePathname } from "next/navigation";
 import { ReactNode, useEffect, useRef } from "react";
 
@@ -15,7 +16,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
 
   useEffect(() => {
     const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-    if (!key || initializedRef.current) return;
+    if (!key || initializedRef.current || pathname === guestPath) return;
 
     posthog.init(key, {
       api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "https://eu.i.posthog.com",
@@ -26,11 +27,11 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
     });
 
     initializedRef.current = true;
-  }, []);
+  }, [pathname]);
 
   useEffect(() => {
     const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-    if (!key || !initializedRef.current || !pathname) return;
+    if (!key || !initializedRef.current || !pathname || pathname === guestPath) return;
 
     const query = window.location.search;
     const currentUrl = query ? `${pathname}?${query}` : pathname;

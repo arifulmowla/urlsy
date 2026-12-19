@@ -32,6 +32,13 @@ test("localhost /api/mcp enforces grant ownership, body limits, flags and discon
     return result.tools.map((tool: { name: string }) => tool.name).sort();
   }
   assert.deepEqual(await names(), ["get_usage", "list_links"]);
+  process.env.URLSY_CHATGPT_GUEST_ENABLED = "true";
+  assert.deepEqual(await names(), ["get_link_analytics", "get_usage", "list_links", "prepare_guest_link", "view_guest_clicks"]);
+  const missingScope = await call("tools/call", { name: "get_link_analytics", arguments: { id: "xyz" } });
+  const challenge = (await missingScope.json()).result;
+  assert.equal(challenge.isError, true);
+  assert.match(challenge._meta["mcp/www_authenticate"][0], /scope="analytics:read"/);
+  delete process.env.URLSY_CHATGPT_GUEST_ENABLED;
   const links = await call("tools/call", { name: "list_links", arguments: {} });
   const data = (await links.json()).result.structuredContent;
   assert.deepEqual(data.links.map((link: { code: string }) => link.code), ["LocalTest"]);
@@ -39,5 +46,7 @@ test("localhost /api/mcp enforces grant ownership, body limits, flags and discon
   process.env.URLSY_CHATGPT_CREATE_ENABLED = "true";
   assert.deepEqual(await names(), ["create_link", "get_link_status", "get_usage", "list_links"]);
   await disconnect(user.id);
+  assert.equal((await call("tools/list")).status, 401);
+  process.env.URLSY_CHATGPT_GUEST_ENABLED = "true";
   assert.equal((await call("tools/list")).status, 401);
 });

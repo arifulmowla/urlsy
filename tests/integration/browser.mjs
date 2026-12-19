@@ -68,6 +68,7 @@ async function ready(url) {
 try {
   const web = await proxy();
   const issuer = web.origin, resource = issuer + "/api/mcp";
+  const mixed = process.env.URLSY_CHATGPT_GUEST_ENABLED === "true";
   launch(dir + "/web", ["node_modules/next/dist/bin/next", "start", "-H", local, "-p", String(web.port)],
     { ...process.env, APP_BASE_URL: issuer, AUTH_URL: issuer });
   const discovery = await ready(issuer + "/.well-known/oauth-protected-resource/api/mcp");
@@ -79,7 +80,8 @@ try {
   assert.deepEqual(oauth.code_challenge_methods_supported, ["S256"]);
   assert.equal(oauth.authorization_endpoint, issuer + "/oauth/authorize");
   assert.equal(oauth.token_endpoint, issuer + "/oauth/token");
-  const anonymous = await fetch(resource, { method: "POST", redirect: "error" });
+  const anonymous = await fetch(resource, { method: "POST", redirect: "error",
+    headers: mixed ? { authorization: "Bearer invalid" } : {} });
   assert.equal(anonymous.status, 401);
   assert.ok(anonymous.headers.get("www-authenticate")?.includes(issuer + "/.well-known/oauth-protected-resource/api/mcp"));
   console.log("HTTPS discovery passed for the Next.js /api/mcp route");
@@ -92,8 +94,11 @@ try {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
   let callback;
+  const guestTracking = [];
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
+    if (route.request().frame().url().startsWith(issuer + "/connect/chatgpt/guest") &&
+        (url.pathname.startsWith("/ingest") || url.hostname.endsWith(".posthog.com"))) guestTracking.push(url.pathname);
     if (url.origin === issuer && !url.pathname.startsWith("/ingest")) return route.continue();
     if (url.origin + url.pathname === redirect) {
       callback = url;
@@ -138,7 +143,8 @@ try {
   client = new Client({ name: "urlsy-local-test", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(resource), { requestInit: { headers } }));
   const names = (await client.listTools()).tools.map(t => t.name).sort();
-  assert.deepEqual(names, ["create_link", "get_link_analytics", "get_link_status", "get_usage", "list_links"]);
+  const accountTools = ["create_link", "get_link_analytics", "get_link_status", "get_usage", "list_links"];
+  assert.deepEqual(names, mixed ? [...accountTools, "prepare_guest_link", "view_guest_clicks"] : accountTools);
   async function call(name, args = {}) {
     const result = await client.callTool({ name, arguments: args });
     assert.ok(!result.isError, name + " returned an error");
@@ -186,6 +192,45 @@ try {
   assert.equal(revoked.status, 401);
   console.log("Desktop cancellation and revocation passed");
   await checkAfterDisconnect?.();
+  if (mixed) {
+    await client.close();
+    client = new Client({ name: "urlsy-guest-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(resource)));
+    assert.equal((await client.callTool({ name: "get_usage", arguments: {} })).isError, true);
+    const url = "https://example.test/guest?a=1&b=2#section";
+    const review = await call("prepare_guest_link", { url });
+    const totals = await call("view_guest_clicks");
+    const count = () => db.link.count({ where: { source: "chatgpt_guest" } });
+    await context.clearCookies();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(review.reviewUrl);
+    await page.getByText(url, { exact: true }).waitFor();
+    assert.equal(await count(), 0);
+    assert.equal(page.url(), totals.url);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await button("Create public link").click();
+    const status = page.getByRole("status").filter({ hasText: "Short link created" });
+    const short = await status.getByRole("link").getAttribute("href");
+    assert.equal(new URL(short).origin, issuer);
+    assert.equal(await count(), 1);
+    const visit = await fetch(short, { redirect: "manual" });
+    assert.equal(visit.status, 307);
+    assert.equal(visit.headers.get("location"), url);
+    await page.goto(totals.url);
+    await page.getByText("1 click", { exact: true }).waitFor();
+    const cookie = (await context.cookies()).find(c => c.name === "lm_guest_token");
+    assert.ok(cookie.httpOnly && cookie.secure);
+    assert.ok(!(await page.content()).includes(cookie.value));
+    const other = await fetch(totals.url);
+    assert.ok(!(await other.text()).includes(short));
+    await db.link.updateMany({ where: { source: "chatgpt_guest" }, data: { ownerUserId: user.id, guestToken: null } });
+    await page.reload();
+    assert.ok(!(await page.content()).includes(short));
+    assert.deepEqual(guestTracking, []);
+    console.log("Guest confirmation, redirect, click totals, browser isolation and claim passed");
+  } else {
+    assert.equal((await fetch(issuer + "/connect/chatgpt/guest")).status, 404);
+  }
 } finally {
   await client?.close();
   await browser?.close();

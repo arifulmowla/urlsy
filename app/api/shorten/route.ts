@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { auth } from "@/auth";
+import { config, guestEnabled } from "@/lib/chatgpt/oauth";
+import { guestDestination, guestLimit } from "@/lib/chatgpt/guest";
 import { generateShortCode } from "@/lib/short-code";
 import { normalizeUrl } from "@/lib/url";
 import { consumeRateLimit } from "@/lib/rate-limit";
@@ -44,12 +46,18 @@ export async function POST(request: NextRequest) {
   }
 
   const allowedSources = new Set(["homepage_hero", "mobile_guest"]);
-  if (!allowedSources.has(parsed.data.source)) {
+  const guest = parsed.data.source === "chatgpt_guest" && guestEnabled() && config();
+  if (!allowedSources.has(parsed.data.source) && (!guest || guest.exchangeSecret)) {
     return NextResponse.json({ error: "invalid_source" }, { status: 400 });
+  }
+  if (guest && (request.headers.get("origin") !== guest.issuer ||
+      request.headers.get("content-type")?.split(";")[0] !== "application/json" ||
+      request.headers.has("authorization") || request.headers.has("x-guest-token"))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
 
   const normalized = normalizeUrl(parsed.data.url);
-  if (!normalized.ok) {
+  if (!normalized.ok || (guest && !guestDestination(parsed.data.url))) {
     console.log(
       JSON.stringify({
         event: "shorten_invalid_url",
@@ -62,11 +70,17 @@ export async function POST(request: NextRequest) {
   try {
     const session = await auth();
     const userId = session?.user?.id ?? null;
+    if (guest && userId) return NextResponse.json({ error: "already_signed_in" }, { status: 403 });
     const ipHash = hashIp(getClientIp(request.headers), process.env.IP_HASH_SALT ?? "change-me");
     const rateLimitKey = userId ? `shorten:user:${userId}` : `shorten:ip:${ipHash}`;
     const rateLimitLimit = userId ? SHORTEN_AUTH_LIMIT : SHORTEN_LIMIT;
 
-    const rateLimit = await consumeRateLimit({
+    const rateLimit = await consumeRateLimit(guest ? {
+      key: rateLimitKey,
+      endpoint: "chatgpt_guest",
+      limit: guestLimit,
+      windowMs: 86_400_000,
+    } : {
       key: rateLimitKey,
       endpoint: "shorten",
       limit: rateLimitLimit,
